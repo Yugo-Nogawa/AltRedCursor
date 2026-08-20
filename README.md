@@ -12,6 +12,32 @@ Alt キーを押している間、マウスカーソルの位置に赤い光る�
    - フォーカスも奪いません(プレゼン中のアプリの操作を妨げません)
 4. 終了する場合はタスクトレイのアイコンを右クリック →「終了」。
 
+## 内蔵キーボードのリマップとの関係
+
+内蔵キーボードの左下は `kbdremap` (`../kbdremap`) で
+`物理 Ctrl/Fn/Win/Alt` → `出力 Win/Fn/Alt/Ctrl` に入れ替えている。
+つまり **Alt 刻印のキーは今は Ctrl** で、Alt が出るのは **Win 刻印のキー**。
+
+本ツールは「**今 Alt になっているキー**」だけで赤丸を出す。判定は Raw Input の
+打鍵元デバイスで行う:
+
+| Alt の出どころ | 判定 |
+|---|---|
+| `hDevice == NULL` (リマッパーが注入した Alt) | 表示 ← Win 刻印のキー |
+| 外付けキーボード (HHKB 等。そこでは Alt は本物) | 表示 |
+| 内蔵キーボードの**右** Alt (リマップ対象外) | 表示 |
+| 内蔵キーボードの**左** Alt (今は Ctrl のはずのキー) | **無視** |
+
+最後の行が必要な理由: `GetAsyncKeyState(VK_MENU)` は「論理的に Alt が下がって
+いるか」しか答えないので、kbdremap のリマップが漏れて物理 Alt が素通りした瞬間
+(持ち替え直後の1打鍵、ロック画面で UP を落として `emitted` に残留、など) にも
+赤丸が出てしまう。Raw Input なら打鍵元が分かるので、そこだけ弾ける。
+
+- `kbdremap` が動いていないときは内蔵の左 Alt も本物の Alt なので表示する。
+  稼働判定は `Global\KbdRemapSingleton` ミューテックスの有無。
+- トレイメニューの「内蔵キーボードの Alt キー(今は Ctrl)でも表示」を ON にすると
+  この選別を無効化できる。「直近の判定を表示」で今どう判定されたか確認できる。
+
 ## 注意点
 
 - Alt キー単体を「押して離す」動作は、Windows標準の挙動として
@@ -35,7 +61,13 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 ## 実装メモ
 
 - C# / WinForms 単一ファイル(`Program.cs`)。外部ライブラリなし。
-- `GetAsyncKeyState(VK_MENU)` を 15ms 間隔でポーリングして Alt 押下を検知(グローバルフックではないので管理者権限不要)。
+- Alt 押下の検知は `GetAsyncKeyState(VK_MENU)` の 15ms ポーリング(グローバルフックではないので管理者権限不要)。
+  「その Alt がどのキーから出たか」は、メッセージ専用ウィンドウに `RIDEV_INPUTSINK` で
+  登録した Raw Input (`WM_INPUT`) で判定する。キーを飲み込まないので Raw Input が
+  消える問題は起きない。Raw Input の `VKey` は左右の区別が無い `VK_MENU` なので、
+  左右は `RI_KEY_E0` フラグで見る。
+- Alt の UP を取りこぼしても、`GetAsyncKeyState` が up になった時点で判定をたたむので
+  赤丸が出たままにはならない。
 - 赤い丸は `UpdateLayeredWindow` によるピクセル単位アルファブレンドの
   レイヤードウィンドウ(`WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE`)。
   実カーソル自体は変更していないので、画面共有ソフト側の「カーソルを含める」設定に関係なく
